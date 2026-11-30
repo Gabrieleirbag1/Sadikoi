@@ -64,6 +64,8 @@ jobs:
           npm ci
           npx ng build --configuration=development
           npx cap sync ios
+          # Appium reads the page through Safari's Web Inspector: the WebView must be inspectable.
+          python3 -c 'import json; p = "ios/App/App/capacitor.config.json"; c = json.load(open(p)); c.setdefault("ios", {})["webContentsDebuggingEnabled"] = True; json.dump(c, open(p, "w"), indent=2)'
           # The local API is plain http.
           plutil -insert NSAppTransportSecurity -json '{"NSAllowsArbitraryLoads":true,"NSAllowsLocalNetworking":true}' ios/App/App/Info.plist
 
@@ -75,8 +77,11 @@ jobs:
           runtimes = sorted((k for k in devices if "iOS" in k), key=lambda k: [int(p) for p in k.split("iOS-")[1].split("-")])
           import re
           phones = [d for d in devices[runtimes[-1]] if re.fullmatch(r"iPhone \d+( Pro)?", d["name"])]
-          print((phones or [d for d in devices[runtimes[-1]] if d["name"].startswith("iPhone")])[0]["udid"])')
+          phone = (phones or [d for d in devices[runtimes[-1]] if d["name"].startswith("iPhone")])[0]
+          print(phone["udid"], runtimes[-1].split("iOS-")[1].replace("-", "."))')
+          read UDID SIM_VERSION <<< "$UDID"
           echo "UDID=$UDID" >> "$GITHUB_ENV"
+          echo "SIM_VERSION=$SIM_VERSION" >> "$GITHUB_ENV"
           xcrun simctl list devices | grep "$UDID"
           xcrun simctl boot "$UDID"
           xcrun simctl bootstatus "$UDID" -b
@@ -93,13 +98,13 @@ jobs:
           npm install -g appium
           appium driver install xcuitest
           npm install --no-save webdriverio@9
-          nohup appium --log-level warn --log appium.log > /dev/null 2>&1 &
+          nohup appium --log-level info --log appium.log > /dev/null 2>&1 &
           for i in $(seq 60); do curl -sf http://127.0.0.1:4723/status > /dev/null && break; sleep 1; done
 
       - name: Record
         run: |
           xcrun simctl launch "$UDID" com.missclick.sadikoi
-          node scripts/review-video/drive.mjs 2>&1 | tee drive.log &
+          node scripts/review-video/drive.mjs > drive.log 2>&1 &
           DRIVER=$!
           # Recording starts once the app is on the login screen (WebDriverAgent is built by then).
           for i in $(seq 1800); do [ -f "$SHOTS/ready" ] && break; kill -0 $DRIVER 2>/dev/null || break; sleep 1; done
@@ -108,6 +113,7 @@ jobs:
           wait $DRIVER || true
           sleep 1
           kill -INT $RECORDER; wait $RECORDER || true
+          cat drive.log
           [ -f "$SHOTS/done" ]
 
       - name: Keep the video and the logs

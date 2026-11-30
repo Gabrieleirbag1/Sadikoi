@@ -23,6 +23,7 @@ const driver = await remote({
     platformName: 'iOS',
     'appium:automationName': 'XCUITest',
     'appium:udid': UDID,
+    'appium:platformVersion': process.env.SIM_VERSION,
     'appium:bundleId': 'com.missclick.sadikoi',
     'appium:noReset': true,
     'appium:newCommandTimeout': 600,
@@ -43,7 +44,7 @@ async function web() {
     for (let i = 0; i < 60 && !webContext; i++) {
       const contexts = await driver.getContexts();
       webContext = contexts.map(c => (typeof c === 'string' ? c : c.id)).find(c => c.startsWith('WEBVIEW'));
-      if (!webContext) await sleep(1000);
+      if (!webContext) { if (i % 10 === 0) console.log('contexts:', JSON.stringify(contexts)); await sleep(1000); }
     }
     if (!webContext) throw new Error('No WebView context: is the app a Debug build (inspectable WebView)?');
   }
@@ -290,5 +291,6 @@ try {
   try { await web(); fs.writeFileSync(`${SHOTS}/page.html`, await driver.getPageSource()); } catch {}
   process.exitCode = 1;
 } finally {
-  await driver.deleteSession().catch(() => {});
+  await Promise.race([driver.deleteSession().catch(() => {}), sleep(15000)]);
+  process.exit(process.exitCode || 0);
 }
