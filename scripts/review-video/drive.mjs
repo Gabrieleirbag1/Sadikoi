@@ -1,10 +1,11 @@
 // Drives the Sadikoi iOS app in the Simulator for the App Store review video (run by .github/workflows/review-video.yml).
-// Taps and swipes are real touches (XCUITest); the WebView's DOM is only read to know where to tap.
+// Taps, typing and swipes are real touches (XCUITest); the page is only read (through bridge.js) to know where to tap.
 //
 //   node scripts/review-video/drive.mjs   (env: UDID, DB, SHOTS)
 import { remote } from 'webdriverio';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 
 const UDID = process.env.UDID;
 const DB = process.env.DB;
@@ -29,7 +30,6 @@ const driver = await remote({
     'appium:newCommandTimeout': 600,
     'appium:wdaLaunchTimeout': 900000,
     'appium:wdaConnectionTimeout': 900000,
-    'appium:webviewConnectTimeout': 60000,
   },
 });
 
@@ -37,21 +37,62 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 let step = 0;
 const shot = async name => { try { await native(); await driver.saveScreenshot(`${SHOTS}/${String(++step).padStart(2, '0')}-${name}.png`); } catch {} };
 
-// ---------- contexts ----------
-let webContext = null;
-async function web() {
-  if (!webContext) {
-    for (let i = 0; i < 60 && !webContext; i++) {
-      const contexts = await driver.getContexts();
-      webContext = contexts.map(c => (typeof c === 'string' ? c : c.id)).find(c => c.startsWith('WEBVIEW'));
-      if (!webContext) { if (i % 10 === 0) console.log('contexts:', JSON.stringify(contexts)); await sleep(1000); }
-    }
-    if (!webContext) throw new Error('No WebView context: is the app a Debug build (inspectable WebView)?');
+// ---------- page access: bridge.js (added to the CI build) polls this server and runs what we send ----------
+// Appium can't attach to the WebView of recent iOS simulators ("Empty page dictionary"): touches stay native (XCUITest).
+const queue = [];          // commands waiting for the page
+const waiting = [];        // page requests waiting for a command (long polling)
+const pending = new Map(); // id -> resolve
+let nextId = 0, lastSeen = 0;
+const server = http.createServer((req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Content-Type', 'application/json');
+  lastSeen = Date.now();
+  if (req.method === 'OPTIONS') return res.end();
+  if (req.url.startsWith('/next')) {
+    if (queue.length) return res.end(JSON.stringify(queue.shift()));
+    const entry = { res, timer: setTimeout(() => { const i = waiting.indexOf(entry); if (i >= 0) waiting.splice(i, 1); res.end('{}'); }, 20000) };
+    return waiting.push(entry);
   }
-  await driver.switchContext(webContext);
+  if (req.url.startsWith('/result')) {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      const { id, result, error } = JSON.parse(body);
+      pending.get(id)?.({ result, error });
+      pending.delete(id);
+      res.end('{}');
+    });
+    return;
+  }
+  res.statusCode = 404; res.end('{}');
+});
+server.listen(9999, '127.0.0.1');
+
+function send(code, timeout = 30000) {
+  const id = nextId++;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('Page did not answer')); }, timeout);
+    pending.set(id, value => { clearTimeout(timer); resolve(value); });
+    const command = { id, code };
+    const entry = waiting.shift();
+    if (entry) { clearTimeout(entry.timer); entry.res.end(JSON.stringify(command)); } else queue.push(command);
+  });
 }
-const native = () => driver.switchContext('NATIVE_APP');
-const js = async (fn, ...args) => { await web(); return driver.execute(fn, ...args); };
+async function js(fn, ...args) {
+  const { result, error } = await send(`(${fn})(...${JSON.stringify(args)})`);
+  if (error) throw new Error(`In page: ${error}`);
+  return result;
+}
+async function web() {
+  for (let i = 0; i < 120; i++) {
+    if (Date.now() - lastSeen < 25000) { try { if (await js(() => 1) === 1) return; } catch {} }
+    if (i % 10 === 0) console.log('waiting for the page bridge...');
+    await sleep(1000);
+  }
+  throw new Error('The page never reached the bridge (bridge.js missing from the build?)');
+}
+const native = async () => {};
 
 // ---------- DOM helpers (run inside the WebView) ----------
 function findInPage(selector, text) {

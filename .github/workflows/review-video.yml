@@ -63,6 +63,10 @@ jobs:
           grep turnstileSiteKey src/environments/environment.development.ts
           npm ci
           npx ng build --configuration=development
+          # Page bridge for drive.mjs (this build only).
+          cp scripts/review-video/bridge.js dist/Sadikoi/browser/review-bridge.js
+          sed -i '' 's#</head>#<script src="review-bridge.js"></script></head>#' dist/Sadikoi/browser/index.html
+          grep -c review-bridge dist/Sadikoi/browser/index.html
           npx cap sync ios
           # Appium reads the page through Safari's Web Inspector: the WebView must be inspectable.
           python3 -c 'import json; p = "ios/App/App/capacitor.config.json"; c = json.load(open(p)); c.setdefault("ios", {})["webContentsDebuggingEnabled"] = True; json.dump(c, open(p, "w"), indent=2)'
@@ -103,6 +107,8 @@ jobs:
 
       - name: Record
         run: |
+          # Job control: background jobs then keep SIGINT, which stops the video recording cleanly.
+          set -m
           xcrun simctl launch "$UDID" com.missclick.sadikoi
           node scripts/review-video/drive.mjs > drive.log 2>&1 &
           DRIVER=$!
