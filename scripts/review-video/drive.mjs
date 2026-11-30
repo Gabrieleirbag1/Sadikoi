@@ -151,7 +151,10 @@ async function tap(selector, text, { after = 900, check } = {}) {
 async function type(selector, value) {
   await tap(selector, null, { after: 500 });
   await native();
-  try { await driver.keys(value.split('')); } catch (e) { console.log('keys failed:', e.message); }
+  // One key at a time: WebDriverAgent rejects a whole word ("Key Up action is not balanced").
+  for (const char of value) {
+    try { await driver.keys([char]); } catch (e) { console.log('key failed:', char, e.message.split('\n')[0]); break; }
+  }
   await sleep(400);
   // Fallback: the value didn't arrive through the keyboard.
   const ok = await js(sel => document.querySelector(sel)?.value, selector);
@@ -174,7 +177,8 @@ async function waitFor(selector, text, timeout = 30000) {
   await shot('timeout');
   throw new Error(`Timeout waiting for ${selector} ${text || ''}`);
 }
-async function hideKeyboard() { await native(); try { await driver.hideKeyboard(); } catch {} }
+// Taking the focus away closes the iOS keyboard (WebDriverAgent can't find a key to dismiss it).
+async function hideKeyboard() { await js(() => document.activeElement?.blur()); await sleep(600); }
 
 async function closeTutorial() {
   for (let i = 0; i < 6; i++) {
