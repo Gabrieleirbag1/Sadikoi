@@ -11,6 +11,7 @@ import { clearPostLoginRedirect, takePostLoginRedirect } from '../../utils/post-
 import { TutorialService } from '../tutorial/tutorial.service';
 import { ReportCategory } from '../feedback/feedback-categories';
 import { deviceLanguage, toSupportedLanguage } from '../../utils/language';
+import { Capacitor, CapacitorCookies } from '@capacitor/core';
 
 const PUBLIC_ROUTE_PREFIXES = ['/forgot-password', '/reset-password', '/legal', '/privacy', '/terms', '/delete-account'];
 
@@ -111,9 +112,17 @@ export class AuthService {
     this.setAuthSession(null, false);
     localStorage.removeItem('user');
     sessionStorage.removeItem('homeState')
+    this.clearNativeCookies();
     if (!this.isOnPublicRoute()) {
       this.router.navigate(['/auth']);
     }
+  }
+
+  // On the phone, cookies live in the native store (CapacitorCookies). iOS doesn't remove them when the
+  // server expires them, so the "remember me" cookie would log the old account back in: removed here.
+  private clearNativeCookies(): void {
+    if (!Capacitor.isNativePlatform()) return;
+    CapacitorCookies.clearAllCookies().catch(error => this.logger.error('Failed to clear cookies:', error));
   }
 
   // Pages reachable without being logged in: a 401 there must not bounce the user to /auth.
